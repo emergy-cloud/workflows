@@ -166,6 +166,19 @@ git push origin v9.0.0 v10.0.0 v10
 A later fix: `git tag -a v10.0.1 <sha> -m "..." && git tag -fa v10 <sha> -m "emergy.cloud workflow contract v10"`,
 then `git push origin v10.0.1 && git push -f origin v10`.
 
+**v10.0.1** (to tag once its pull request is merged) is a fix release: same
+inputs, names, triggers and stubs as v10.0.0. `deploy.yml` no longer prints a
+Lambda's environment variables, `build.yml` and `update-infrastructure.yml`
+assume the AWS role after the install and the build, and the packages of the
+Lambda layer are pinned. Repositories on `@v10` get it when `v10` moves:
+
+```sh
+git fetch origin --tags
+git tag -a v10.0.1 origin/main -m "emergy.cloud workflow contract v10.0.1"
+git tag -fa v10 origin/main -m "emergy.cloud workflow contract v10"
+git push origin v10.0.1 && git push -f origin v10
+```
+
 The Forgejo push mirror (sync on commit) forwards the tags to
 `github.com/emergy-cloud/workflows`, where `uses:` resolves them. Check with
 `git ls-remote --tags https://github.com/emergy-cloud/workflows`; if a tag is
@@ -185,6 +198,11 @@ Synchronize now on Forgejo.
 - a build that holds a `version` file (static sites, the `version-endpoint`
   lego) is served at `/version` as uncached JSON, also after a rollback;
 - the v10 prod path above (event map, guard, `environment: prod` jobs);
+- npm and pnpm (install, build, the Lambda layer) run before the AWS role is
+  assumed, no secret is in a job env, and a package installed by name has an
+  exact version and runs no install script. A project's build therefore has no
+  AWS credentials. `id-token: write` belongs to the whole job, so a script that
+  asks for the OIDC token itself can still get one;
 - every logic file is a real reusable workflow (`workflow_call`, its own
   `runs-on`, no `uses:` into this repository, no run-time dependency on it),
   and every stub calls the logic at the version its marker states.
@@ -198,9 +216,12 @@ Synchronize now on Forgejo.
 d372cff self-calling `build.yml` in `tests/fixtures/`, must fail),
 `tests/prod-path.test.sh` (runs the real dispatch and promotion scripts of
 `build.yml` and `deploy.yml` against a fake `gh`, one case per event and
-guard condition) and `tests/install.test.sh` (both modes, actionlinted) and
+guard condition), `tests/install.test.sh` (both modes, actionlinted),
 `tests/static-version.test.sh` (deploy.yml's copy of a static site's `/version`,
-against a fake `aws`).
+against a fake `aws`), `tests/deploy-log.test.sh` (deploy.yml prints the
+published version of a Lambda and never its environment variables) and
+`tests/forgejo-status.test.sh` (build.yml's commit status, with and without the
+token).
 Locally:
 
 ```sh
@@ -208,6 +229,7 @@ actionlint -shellcheck= && actionlint -shellcheck= stubs/*/*.yml
 shellcheck scripts/*.sh tests/*.sh
 bash scripts/contract-check.sh && bash tests/contract-check.test.sh
 bash tests/prod-path.test.sh && bash tests/install.test.sh && bash tests/static-version.test.sh
+bash tests/deploy-log.test.sh && bash tests/forgejo-status.test.sh
 ```
 
 ## Where this repository lives
