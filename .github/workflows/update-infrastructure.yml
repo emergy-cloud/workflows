@@ -108,31 +108,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Configure AWS credentials (OIDC)
-        id: aws_credentials
-        uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      # AWS answers every refused OIDC assume with the same opaque string,
-      # whatever the cause - wrong role, missing provider, unmatched trust. The
-      # token is the only thing that can say which, so print its claims (never
-      # the token) when the assume fails. Compare `sub` against the deploy
-      # role's trust condition; they must match exactly.
-      - name: Explain OIDC failure
-        if: failure() && steps.aws_credentials.conclusion == 'failure'
-        working-directory: .
-        run: |
-          echo "::error::${ROLE_TO_ASSUME} did not trust this workflow's OIDC token"
-          T=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
-          P=$(echo "$T" | cut -d. -f2 | tr '_-' '/+')
-          # A JWT payload is unpadded base64url - base64 needs the "=" back,
-          # or it decodes the claims and still exits "base64: invalid input".
-          case $(( ${#P} % 4 )) in 2) P="$P==" ;; 3) P="$P=" ;; esac
-          printf '%s' "$P" | base64 -d | jq '{sub,aud,repository}'
-
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4
         with:
@@ -193,25 +168,17 @@ jobs:
           cache: ${{ steps.shape.outputs.cache }}
           cache-dependency-path: website/${{ steps.shape.outputs.lockfile }}
 
-      # State locking is S3-native (a .tflock object next to the state);
-      # the DynamoDB lock table is deprecated in Terraform and unused here.
-      - name: Terraform Init (S3 backend with S3-native locking)
-        run: |
-          set -euo pipefail
-          rm -rf .terraform
-          terraform init \
-            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
-            -backend-config="key=${TF_STATE_KEY_PREFIX}/terraform.tfstate" \
-            -backend-config="region=${AWS_REGION}" \
-            -backend-config="use_lockfile=true"
-
+      # Exact versions and no install scripts: these packages run in every SSR
+      # Lambda, and a new release must reach it by an edit here, not by itself.
       - name: Build Lambda layer (SSR runtime dependencies)
         if: steps.shape.outputs.ssr == 'true'
         run: |
           set -euo pipefail
           cd lambda_layer/nodejs
           npm init -y
-          npm install @aws-sdk/client-lambda @aws-sdk/client-s3 axios fs lodash node-gzip
+          npm install --ignore-scripts \
+            @aws-sdk/client-lambda@3.1184.0 @aws-sdk/client-s3@3.1184.0 \
+            axios@1.21.1 lodash@4.18.1 node-gzip@1.1.2
 
           cd ..
           zip -r lambda_layer_website_ssr.zip nodejs
@@ -233,6 +200,47 @@ jobs:
           if [ "${{ steps.shape.outputs.infra_prepare }}" = "true" ]; then
             "${{ steps.shape.outputs.pm }}" run prepare:infra
           fi
+
+      # The role is assumed only here, after every step that runs the project's
+      # own or its dependencies' scripts: a bad package release then finds no
+      # credentials of the infrastructure role in its environment. Keep npm and
+      # pnpm above this step (scripts/contract-check.sh in the source repository).
+      - name: Configure AWS credentials (OIDC)
+        id: aws_credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # AWS answers every refused OIDC assume with the same opaque string,
+      # whatever the cause - wrong role, missing provider, unmatched trust. The
+      # token is the only thing that can say which, so print its claims (never
+      # the token) when the assume fails. Compare `sub` against the deploy
+      # role's trust condition; they must match exactly.
+      - name: Explain OIDC failure
+        if: failure() && steps.aws_credentials.conclusion == 'failure'
+        working-directory: .
+        run: |
+          echo "::error::${ROLE_TO_ASSUME} did not trust this workflow's OIDC token"
+          T=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          P=$(echo "$T" | cut -d. -f2 | tr '_-' '/+')
+          # A JWT payload is unpadded base64url - base64 needs the "=" back,
+          # or it decodes the claims and still exits "base64: invalid input".
+          case $(( ${#P} % 4 )) in 2) P="$P==" ;; 3) P="$P=" ;; esac
+          printf '%s' "$P" | base64 -d | jq '{sub,aud,repository}'
+
+      # State locking is S3-native (a .tflock object next to the state);
+      # the DynamoDB lock table is deprecated in Terraform and unused here.
+      - name: Terraform Init (S3 backend with S3-native locking)
+        run: |
+          set -euo pipefail
+          rm -rf .terraform
+          terraform init \
+            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="key=${TF_STATE_KEY_PREFIX}/terraform.tfstate" \
+            -backend-config="region=${AWS_REGION}" \
+            -backend-config="use_lockfile=true"
 
       # One GitHub Deployment per enabled environment, all marked in progress
       # while terraform runs. The id map travels to the status steps below.

@@ -2,7 +2,7 @@
 # stub templates, shellcheck over the scripts, the platform-contract strings
 # the emergy webhook/dispatcher rely on (scripts/contract-check.sh, which also
 # rejects self-calling logic files), and the tests of that check, of the prod
-# path and Lambda update scripts and of the installer. The four shared workflows are
+# path, Lambda update and status scripts and of the installer. The four shared workflows are
 # `workflow_call` only, so a push here never runs them.
 name: Lint
 
@@ -46,6 +46,9 @@ jobs:
 
       - name: deploy log tests (no Lambda environment variable is printed, fake aws)
         run: bash tests/deploy-log.test.sh
+
+      - name: Forgejo status tests (the last step of build.yml, fake curl)
+        run: bash tests/forgejo-status.test.sh
 
       - name: install.sh tests (reference and vendored output, actionlinted)
         env:
