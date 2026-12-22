@@ -191,6 +191,9 @@ jobs:
               --content-type application/json --cache-control no-store --metadata-directive REPLACE
           fi
 
+      # The Lambda updates below print only the published version: the full
+      # answer holds the function's environment variables, secrets included,
+      # and this log is readable by anyone who can read the repository.
       - name: Update SSR Lambda
         if: steps.layout.outputs.ssr == 'true'
         run: |
@@ -199,7 +202,7 @@ jobs:
             --function-name "${PROJECT_ID}_${ENV}_website_ssr" \
             --s3-bucket "${ARTIFACT_BUCKET}" \
             --s3-key "builds/${COMMIT_SHA}/server.zip" \
-            --publish
+            --publish --query 'Version' --output text
 
       - name: Update control-plane worker Lambda
         if: steps.layout.outputs.worker == 'true'
@@ -212,7 +215,7 @@ jobs:
               --function-name "${FUNCTION_NAME}" \
               --s3-bucket "${ARTIFACT_BUCKET}" \
               --s3-key "builds/${COMMIT_SHA}/worker.zip" \
-              --publish 2>&1); then
+              --publish --query 'Version' --output text 2>&1); then
               echo "${UPDATE_OUTPUT}"
               UPDATED=true
               break
