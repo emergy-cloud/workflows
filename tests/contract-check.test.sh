@@ -111,5 +111,34 @@ sed 's/if enabled staging; then TARGETS=(staging); else PROMOTE=true; fi/TARGETS
 expect_fail "a push to main targeting prod fails" "$d" \
   "FAIL build.yml: must not contain TARGETS=(prod)"
 
+# 10. a package manager that runs while the AWS role is assumed
+for f in build update-infrastructure; do
+  d="$(fresh "late-install-$f")"
+  # shellcheck disable=SC2016 # a literal ${{ in the workflow
+  printf '\n      - name: Late\n        run: |\n          "${{ steps.shape.outputs.pm }}" run build\n' >> "$d/$W/$f.yml"
+  expect_fail "$f.yml: a build after the AWS role is assumed fails" "$d" \
+    "FAIL $f.yml: runs a package manager with the AWS role assumed"
+  d="$(fresh "late-npm-$f")"
+  printf '\n      - name: Late\n        run: npm ci\n' >> "$d/$W/$f.yml"
+  expect_fail "$f.yml: npm after the AWS role is assumed fails" "$d" \
+    "FAIL $f.yml: runs a package manager with the AWS role assumed"
+done
+
+# 11. a secret every step of the job can read
+d="$(fresh job-env-secret)"
+awk '{ print } /^      FORGEJO_REPO:/ { print "      FORGEJO_STATUS_TOKEN: ${{ secrets.FORGEJO_STATUS_TOKEN }}" }' "$ROOT/$W/build.yml" > "$d/$W/build.yml"
+expect_fail "FORGEJO_STATUS_TOKEN in the job env of build.yml fails" "$d" \
+  "FAIL build.yml: secret in a job env"
+
+# 12. a package installed by name at whatever version is newest that day
+d="$(fresh loose-install)"
+sed 's/axios@[0-9.]*/axios/' "$ROOT/$W/update-infrastructure.yml" > "$d/$W/update-infrastructure.yml"
+expect_fail "npm install of a package without a version fails" "$d" \
+  "no exact version: axios"
+d="$(fresh install-scripts)"
+sed 's/npm install --ignore-scripts/npm install/' "$ROOT/$W/update-infrastructure.yml" > "$d/$W/update-infrastructure.yml"
+expect_fail "npm install of named packages with their scripts fails" "$d" \
+  "no --ignore-scripts"
+
 echo "contract-check tests: ${passed} passed, ${failed} failed"
 (( failed == 0 ))

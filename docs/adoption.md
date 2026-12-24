@@ -40,7 +40,9 @@ template's stubs name `emergy-cloud/workflows`.
    website buckets `<PROJECT_ID>-<env>-website`, artifact bucket `<PROJECT_ID>-artifacts` (or `ARTIFACT_BUCKET`),
    SSR Lambda `<PROJECT_ID>_<env>_website_ssr`, worker `<PROJECT_ID>-worker`, CloudFront distributions tagged
    `env` and `projectId`, terraform in `infrastructure/` with the S3 backend (`TF_BACKEND_BUCKET`,
-   `TF_STATE_KEY_PREFIX`), the site in `website/`. Pre-contract repositories (upmatch, starlight) differ most.
+   `TF_STATE_KEY_PREFIX`), the site in `website/`, and package scripts (`build`, `prepare:aws`, `prepare:infra`,
+   `package:worker`) that need no AWS credentials, because they run before the role is assumed. Pre-contract
+   repositories (upmatch, starlight) differ most.
 2. **Run the command** from the table. It prints every file it writes: 4 in ref mode, 8 in vendor mode.
    `ci.yml`, `claude.yml` and every other file stay untouched.
 3. **Verify** in the repository:

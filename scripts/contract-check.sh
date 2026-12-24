@@ -13,7 +13,9 @@
 #    repository (vendored copies must stand alone). Commit d372cff once
 #    replaced the logic with stubs calling themselves; this is the guard.
 # 2. The contract strings of the four logic files, the v10 prod path included.
-# 3. Every stub under stubs/<stack>/ carries its marker on line 1 and calls
+# 3. What a bad package release can reach on the runner: no npm or pnpm after
+#    the AWS role is assumed, no secret in a job env, no unpinned package.
+# 4. Every stub under stubs/<stack>/ carries its marker on line 1 and calls
 #    the logic file of the same name at the version that marker states, which
 #    is also the logic's version; stubs carry no logic of their own.
 # tests/contract-check.test.sh runs this check on broken copies of the tree.
@@ -156,7 +158,61 @@ for f in build update-infrastructure; do
   if grep -qE "\|\|\s*'2[02]'" "$W/$f.yml"; then bad "$f.yml: stale NODE_VERSION default"; fi
 done
 
-# ---- 3. stubs call the logic at the version their marker states ---------------
+# ---- 3. package scripts run without credentials, packages are pinned ----------
+# npm, pnpm, and the package manager build.yml and update-infrastructure.yml
+# detect. A project's scripts and those of its dependencies run there.
+RUNS_PACKAGES='(^|[^[:alnum:]_/.-])(npm|npx|pnpm|yarn)[[:space:]]|outputs[.]pm }}"? '
+late_packages() { # <file>: package manager lines after the AWS role is assumed
+  awk -v re="$RUNS_PACKAGES" '
+    /^[[:space:]]*#/ { next }
+    /uses:[[:space:]]*aws-actions\/configure-aws-credentials/ { role = 1; next }
+    role && $0 ~ re { print NR ":" $0 }
+  ' "$1"
+}
+job_env_secrets() { # <file>: secrets in a workflow or job level env: block
+  awk '
+    /^[[:space:]]*(#|$)/ { next }
+    { match($0, /^ */) }
+    in_env && RLENGTH <= base { in_env = 0 }
+    in_env && /secrets\.|github\.token/ { print NR ":" $0 }
+    /^(    )?env:/ { in_env = 1; base = RLENGTH }
+  ' "$1"
+}
+loose_installs() { # <file>: installs of named packages without exact versions or with their scripts
+  awk '
+    function scan(line, at,   rest, n, words, i, w, named, loose) {
+      if (!match(line, /(^|[^[:alnum:]_\/.-])p?npm[[:space:]]+(install|i|add)[[:space:]]/)) return
+      rest = substr(line, RSTART + RLENGTH)
+      sub(/[;&|)].*/, "", rest)
+      n = split(rest, words, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        w = words[i]; gsub(/["\047]/, "", w)
+        if (w == "" || w ~ /^-/) continue
+        named = 1
+        if (w !~ /^@?[^@]+@[0-9]+\.[0-9]+\.[0-9]+$/) loose = loose " " w
+      }
+      if (loose != "") print at ": no exact version:" loose
+      if (named && rest !~ /--ignore-scripts/) print at ": no --ignore-scripts"
+    }
+    /^[[:space:]]*#/ { next }
+    { if (line == "") at = NR; line = line $0 " " }
+    /\\$/ { sub(/\\ $/, " ", line); next }
+    { scan(line, at); line = "" }
+  ' "$1"
+}
+for f in $FILES; do
+  hits="$(late_packages "$W/$f.yml")"
+  if [[ -z "$hits" ]]; then ok "$f.yml: no package manager after the AWS role is assumed"; else
+    bad "$f.yml: runs a package manager with the AWS role assumed: $(echo "$hits" | tr '\n' ' ')"; fi
+  hits="$(job_env_secrets "$W/$f.yml")"
+  if [[ -z "$hits" ]]; then ok "$f.yml: no secret in a job env"; else
+    bad "$f.yml: secret in a job env, every package script sees it: $(echo "$hits" | tr '\n' ' ')"; fi
+  hits="$(loose_installs "$W/$f.yml")"
+  if [[ -z "$hits" ]]; then ok "$f.yml: named packages are pinned"; else
+    bad "$f.yml: unpinned package install: $(echo "$hits" | tr '\n' ' ')"; fi
+done
+
+# ---- 4. stubs call the logic at the version their marker states ---------------
 stacks=0
 for dir in stubs/*/; do
   [[ -d "$dir" ]] || continue

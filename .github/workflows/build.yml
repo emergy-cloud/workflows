@@ -71,11 +71,12 @@ jobs:
       ENVS: ${{ inputs.envs || vars.ENVS || 'dev,staging,prod' }}
       # Optional: report this build's result as a commit status on the
       # Forgejo copy of the repo (FORGEJO_REPO = "org/repo" on
-      # git.emergy.cloud, FORGEJO_STATUS_TOKEN = a write:repository token of a
-      # status-only bot) so a merge gate on Forgejo (dvk merge) sees GitHub CI.
+      # git.emergy.cloud, and the secret FORGEJO_STATUS_TOKEN = a
+      # write:repository token of a status-only bot) so a merge gate on Forgejo
+      # (dvk merge) sees GitHub CI. The last step alone gets the token: a value
+      # in this job env is in the environment of every package script.
       FORGEJO_URL: ${{ vars.FORGEJO_URL || 'https://git.emergy.cloud' }}
       FORGEJO_REPO: ${{ vars.FORGEJO_REPO }}
-      FORGEJO_STATUS_TOKEN: ${{ secrets.FORGEJO_STATUS_TOKEN }}
 
     defaults:
       run:
@@ -121,32 +122,6 @@ jobs:
           fi
           echo "Detected: pm=$PM ssr=$SSR worker=$WORKER"
           { echo "pm=$PM"; echo "lockfile=$LOCKFILE"; echo "cache=$CACHE"; echo "ssr=$SSR"; echo "worker=$WORKER"; echo "pnpm_version=$PNPM_VERSION"; } >> "$GITHUB_OUTPUT"
-
-      - name: Configure AWS credentials (OIDC)
-        id: aws_credentials
-        if: github.event_name != 'pull_request'
-        uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      # AWS answers every refused OIDC assume with the same opaque string,
-      # whatever the cause - wrong role, missing provider, unmatched trust. The
-      # token is the only thing that can say which, so print its claims (never
-      # the token) when the assume fails. Compare `sub` against the deploy
-      # role's trust condition; they must match exactly.
-      - name: Explain OIDC failure
-        if: failure() && steps.aws_credentials.conclusion == 'failure'
-        working-directory: .
-        run: |
-          echo "::error::${ROLE_TO_ASSUME} did not trust this workflow's OIDC token"
-          T=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
-          P=$(echo "$T" | cut -d. -f2 | tr '_-' '/+')
-          # A JWT payload is unpadded base64url - base64 needs the "=" back,
-          # or it decodes the claims and still exits "base64: invalid input".
-          case $(( ${#P} % 4 )) in 2) P="$P==" ;; 3) P="$P=" ;; esac
-          printf '%s' "$P" | base64 -d | jq '{sub,aud,repository}'
 
       # pnpm version comes from the "packageManager" field in the website's
       # package.json - package_json_file matters: the action defaults to the
@@ -214,6 +189,36 @@ jobs:
           if [ "${{ steps.shape.outputs.worker }}" = "true" ]; then
             "${{ steps.shape.outputs.pm }}" run package:worker
           fi
+
+      # The role is assumed only here, after every step that runs the project's
+      # own or its dependencies' scripts (install, build): a bad package release
+      # then finds no AWS credentials in its environment. Keep npm and pnpm
+      # above this step (scripts/contract-check.sh in the source repository).
+      - name: Configure AWS credentials (OIDC)
+        id: aws_credentials
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # AWS answers every refused OIDC assume with the same opaque string,
+      # whatever the cause - wrong role, missing provider, unmatched trust. The
+      # token is the only thing that can say which, so print its claims (never
+      # the token) when the assume fails. Compare `sub` against the deploy
+      # role's trust condition; they must match exactly.
+      - name: Explain OIDC failure
+        if: failure() && steps.aws_credentials.conclusion == 'failure'
+        working-directory: .
+        run: |
+          echo "::error::${ROLE_TO_ASSUME} did not trust this workflow's OIDC token"
+          T=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          P=$(echo "$T" | cut -d. -f2 | tr '_-' '/+')
+          # A JWT payload is unpadded base64url - base64 needs the "=" back,
+          # or it decodes the claims and still exits "base64: invalid input".
+          case $(( ${#P} % 4 )) in 2) P="$P==" ;; 3) P="$P=" ;; esac
+          printf '%s' "$P" | base64 -d | jq '{sub,aud,repository}'
 
       - name: Upload to S3 (artifact bucket, keyed by commit SHA)
         working-directory: ${{ env.WEBSITE_DIR }}
@@ -335,8 +340,14 @@ jobs:
 
       # ---- Forgejo commit status (optional, see FORGEJO_* above) ----
       - name: Report the result to Forgejo
-        if: ${{ always() && env.FORGEJO_REPO != '' && env.FORGEJO_STATUS_TOKEN != '' }}
+        if: ${{ always() && env.FORGEJO_REPO != '' }}
+        env:
+          FORGEJO_STATUS_TOKEN: ${{ secrets.FORGEJO_STATUS_TOKEN }}
         run: |
+          if [ -z "${FORGEJO_STATUS_TOKEN}" ]; then
+            echo "No FORGEJO_STATUS_TOKEN secret: the result is not reported to Forgejo"
+            exit 0
+          fi
           STATE=success; [ "${{ job.status }}" = "success" ] || STATE=failure
           curl -fsS --max-time 20 -X POST \
             -H "Authorization: token ${FORGEJO_STATUS_TOKEN}" -H 'Content-Type: application/json' \
