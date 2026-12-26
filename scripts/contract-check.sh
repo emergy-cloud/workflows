@@ -121,6 +121,9 @@ has deploy.yml '--function-name "${FUNCTION_NAME}"'
 has deploy.yml "ResourceConflictException"
 has deploy.yml "aws lambda wait function-updated-v2"
 has deploy.yml "for ATTEMPT in 1 2 3 4 5 6"
+# deploy: the opt-in that keeps the worker out of other environments' deploys
+has deploy.yml "      worker_envs:"
+has deploy.yml 'WORKER_ENVS: ${{ inputs.worker_envs || vars.WORKER_ENVS }}'
 # deploy: the promotion runs only after a staging deploy of a commit on main
 has deploy.yml "if: inputs.environment == 'staging'"
 has deploy.yml '"${RUN_REF}" != "refs/heads/main"'
@@ -240,6 +243,7 @@ for dir in stubs/*/; do
   u="stubs/$stack/update-infrastructure.yml"; x="stubs/$stack/delete-infrastructure.yml"
   [[ -f "$b" && -f "$d" && -f "$u" && -f "$x" ]] || continue
   for s in "$b" "$d" "$u"; do has_in "$s" "envs: \${{ vars.ENVS || 'dev,staging,prod' }}"; done
+  lacks_in "$d" "worker_envs" # off by default: only a project that asks sets it
   has_in "$x" "envs: \${{ vars.ENVS || 'dev,staging,prod' }}"
   if grep -qE '^  build:$' "$b"; then ok "$b: job id build"; else bad "$b: job id build missing"; fi
   if grep -qE '^  deploy:$' "$d"; then ok "$d: job id deploy"; else bad "$d: job id deploy missing"; fi
