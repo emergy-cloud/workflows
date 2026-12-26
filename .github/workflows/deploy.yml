@@ -19,7 +19,10 @@
 #   PROJECT_ID, AWS_REGION, AWS_ACCOUNT_ID, AWS_INFRA_ROLE_TO_ASSUME, ENVS
 # Optional overrides you may set yourself:
 #   ARTIFACT_BUCKET (default <PROJECT_ID>-artifacts),
-#   AWS_DEPLOY_ROLE_TO_ASSUME (defaults to the infra role)
+#   AWS_DEPLOY_ROLE_TO_ASSUME (defaults to the infra role),
+#   WORKER_ENVS (comma list of the environments whose deploy updates the
+#   control-plane worker; empty = every deploy does). The worker_envs input,
+#   when the stub passes one, wins over the variable.
 #
 # The target website bucket follows the platform convention
 # <PROJECT_ID>-<environment>-website (created by update-infrastructure.yml).
@@ -55,6 +58,11 @@ on:
         description: "Commit SHA to deploy (artifact key)"
         required: true
         type: string
+      worker_envs:
+        description: "Comma-separated environments whose deploy updates the control-plane worker - for a repository whose one worker serves several environments. Empty (the default) = every deploy updates it"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   deploy:
@@ -72,6 +80,9 @@ jobs:
 
       # Enabled environments - maintained by the platform
       ENVS: ${{ inputs.envs || vars.ENVS || 'dev,staging,prod' }}
+
+      # Environments whose deploy updates the worker (empty = all of them)
+      WORKER_ENVS: ${{ inputs.worker_envs || vars.WORKER_ENVS }}
 
       # Inputs
       COMMIT_SHA: ${{ inputs.sha }}
@@ -208,6 +219,14 @@ jobs:
         if: steps.layout.outputs.worker == 'true'
         run: |
           set -euo pipefail
+          WORKER_LIST="${WORKER_ENVS:-}"
+          if [ -n "${WORKER_LIST}" ]; then
+            WORKER_LIST="${WORKER_LIST//[[:space:]]/}"
+            if [[ ",${WORKER_LIST}," != *",${ENV},"* ]]; then
+              echo "::notice title=Worker not updated::this deploy is ${ENV} and only a deploy to ${WORKER_LIST} updates the worker (WORKER_ENVS): it keeps the code of the last one"
+              exit 0
+            fi
+          fi
           FUNCTION_NAME="${PROJECT_ID}-worker"
           UPDATED=false
           for ATTEMPT in 1 2 3 4 5 6; do

@@ -9,8 +9,9 @@
 #   scripts/install.sh --mode ref    --ref v10.0.0 --target ../my-repo     # pinned
 #   scripts/install.sh --mode vendor --ref v10.0.0 --target ../client-repo # orgs that must not reference
 #                                                                          # emergy-cloud/workflows (HQ D4/D9)
-# Re-run the same command with another --ref to bump. See README.md
-# ("Install and bump") and docs/adoption.md.
+# Re-run the same command with another --ref to bump. A `worker_envs:` line of
+# the target's deploy.yml is kept. See README.md ("Install and bump") and
+# docs/adoption.md.
 set -euo pipefail
 
 FILES="build deploy update-infrastructure delete-infrastructure"
@@ -37,6 +38,8 @@ Usage: scripts/install.sh --mode ref|vendor --ref REF --target DIR [options]
 
 Writes only .github/workflows/{build,deploy,update-infrastructure,delete-infrastructure}.yml
 and, in vendor mode, .github/workflows/vendored-<same names>.yml. Nothing else is touched.
+A worker_envs: line of the target's current deploy.yml (which deploys update the
+control-plane worker) is kept, and REF is refused when its logic has no such input.
 EOF
 }
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -143,6 +146,30 @@ for e in $CONTRACT_ENVS; do
 done
 [ -n "$ENVS" ] || die "--envs: no environment given"
 
+# ---- the worker_envs line ----------------------------------------------------
+# A project with one worker for several environments names, in its deploy.yml
+# stub, the environments whose deploy updates it. Writing the stubs again must
+# not drop that line: every deploy would update the worker again, without a word.
+WORKER_LINE="" WORKER_NOTE=""
+if [ -f "$TARGET_ABS/.github/workflows/deploy.yml" ]; then
+  WORKER_LINE="$(sed -n 's/^[[:space:]]*\(worker_envs:.*\)$/      \1/p' "$TARGET_ABS/.github/workflows/deploy.yml")"
+fi
+if [ -n "$WORKER_LINE" ]; then
+  # One line with its value: a block or a second line could not be carried over.
+  [[ "$WORKER_LINE" != *$'\n'* && "$WORKER_LINE" =~ worker_envs:[[:space:]]+[^[:space:]#|\>] ]] \
+    || die "cannot keep the worker_envs of the target's deploy.yml: write it as one line with its value, then run again"
+  # GitHub refuses a call that passes an input the called logic does not
+  # declare, so check the ref the stub will CALL, not where the templates are from.
+  if called_sha="$(resolve "$REF")"; then
+    if ! git -C "$WF_ROOT" show "$called_sha:.github/workflows/deploy.yml" > "$STAGE/called-deploy.yml" 2>/dev/null \
+      || ! grep -q '^      worker_envs:$' "$STAGE/called-deploy.yml"; then
+      die "the target's deploy.yml passes worker_envs, and $REF, as this clone knows it, has no such input (added in v10.1.0): GitHub would refuse every deploy. If the tag has moved since, git fetch --tags --force"
+    fi
+  else
+    WORKER_NOTE="note: $REF is not in this clone, so its worker_envs input could not be checked: $REF must be v10.1.0 or later"
+  fi
+fi
+
 # ---- render ------------------------------------------------------------------
 for f in $FILES; do
   call="emergy-cloud/workflows/\.github/workflows/$f\.yml@v$CONTRACT"
@@ -166,6 +193,14 @@ for f in $FILES; do
     } > "$STAGE/out/vendored-$f.yml"
   fi
 done
+
+if [ -n "$WORKER_LINE" ]; then
+  # ENVIRON, not -v: awk would read backslashes in the value as escapes.
+  WORKER_LINE="$WORKER_LINE" awk '{ print } $0 == "      sha: ${{ inputs.sha }}" { print ENVIRON["WORKER_LINE"]; n++ } END { exit n != 1 }' \
+    "$STAGE/out/deploy.yml" > "$STAGE/deploy.yml" \
+    || die "stubs/$STACK/deploy.yml at $SRC_SHA has no single 'sha:' line to keep worker_envs after"
+  mv "$STAGE/deploy.yml" "$STAGE/out/deploy.yml"
+fi
 
 # A vendored repository must not depend on this one: no `uses:` into it, no
 # checkout of it, no script fetched from it (comments may name the source).
@@ -206,6 +241,8 @@ fi
 echo "emergy.cloud CI install: mode=$MODE ref=$REF contract=$STACK v$CONTRACT"
 echo "  source: $THIS_REPO@$SRC_SHA ($SRC_NOTE)"
 echo "  envs fallback: $ENVS (from $ENVS_SRC)"
+if [ -n "$WORKER_LINE" ]; then echo "  worker envs: kept from the target's current deploy.yml"; fi
+if [ -n "$WORKER_NOTE" ]; then echo "  $WORKER_NOTE"; fi
 echo "  target: $TARGET_ABS"
 printf '%s' "$REPORT"
 echo "Review with: git -C $TARGET_ABS diff -- .github/workflows; then commit."

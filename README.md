@@ -127,6 +127,34 @@ scripts/install.sh --mode vendor --ref v10.0.0 --target /repos/app.upmatch.io
   repository (how d372cff happened). Bump = run it again with the new `--ref`;
   review `git diff`, commit.
 
+### One worker for several environments (`worker_envs`)
+
+`deploy.yml` updates `<PROJECT_ID>-worker` on every deploy. A project whose one
+worker serves several environments (one function, one database) names the
+environments whose deploy updates it, else a branch push, which deploys dev,
+replaces the worker that serves prod. For prod only, one line under `with:` in
+the deploy stub:
+
+```yaml
+      worker_envs: ${{ vars.WORKER_ENVS || 'prod' }}
+```
+
+- A comma list of environments. A deploy of another one says "Worker not
+  updated" and makes no call for the worker; the site is deployed as always.
+- Off by default: no input and no variable means every deploy updates the
+  worker. The stub templates do not set it.
+- The `worker_envs` input wins over the `WORKER_ENVS` repository variable. Set
+  the variable too: GitHub reads the stub from the branch being deployed, so a
+  branch without the line is covered only by the variable (and only when its
+  stub calls a ref that has this setting; a full copy of the deploy steps, a
+  pinned older ref or an older vendored copy ignores both).
+- `scripts/install.sh` keeps the line when it writes the stubs again, and
+  refuses, before writing anything, a `--ref` whose logic has no such input
+  (GitHub would refuse the call). A ref that is not in the clone cannot be
+  checked: it says so.
+- It covers Deploy only. A project whose Terraform also ships the worker's code
+  (`source_code_hash`) has to make Terraform ignore it.
+
 The emergy.cloud platform serves the same stubs in reference mode from its
 CI/CD reference (`curl -fsSL 'https://www.emergy.cloud/api/workflows.sh?envs=dev,prod' | sh`);
 it syncs them from `stubs/astro/` here (`website/scripts/sync-workflow-stubs.mjs`
@@ -166,7 +194,7 @@ git push origin v9.0.0 v10.0.0 v10
 A later fix: `git tag -a v10.0.1 <sha> -m "..." && git tag -fa v10 <sha> -m "emergy.cloud workflow contract v10"`,
 then `git push origin v10.0.1 && git push -f origin v10`.
 
-**v10.0.1** (to tag once its pull request is merged) is a fix release: same
+**v10.0.1** (merged as `9451d45`, to tag) is a fix release: same
 inputs, names, triggers and stubs as v10.0.0. `deploy.yml` no longer prints a
 Lambda's environment variables, `build.yml` and `update-infrastructure.yml`
 assume the AWS role after the install and the build, and the packages of the
@@ -174,9 +202,25 @@ Lambda layer are pinned. Repositories on `@v10` get it when `v10` moves:
 
 ```sh
 git fetch origin --tags
-git tag -a v10.0.1 origin/main -m "emergy.cloud workflow contract v10.0.1"
-git tag -fa v10 origin/main -m "emergy.cloud workflow contract v10"
+git tag -a v10.0.1 9451d45 -m "emergy.cloud workflow contract v10.0.1"
+git tag -fa v10 9451d45 -m "emergy.cloud workflow contract v10"
 git push origin v10.0.1 && git push -f origin v10
+```
+
+**v10.1.0** (to tag once its pull request is merged) adds the optional
+`worker_envs` input of `deploy.yml` and the `WORKER_ENVS` variable ("One worker
+for several environments", above): names and stubs are unchanged, and a
+repository that sets neither deploys as before. A repository whose stub passes
+`worker_envs` needs `v10` on this release first: with an older one GitHub
+refuses its every Deploy before the first step.
+
+```sh
+git fetch origin --tags
+# only if v10.0.1 was not tagged yet
+git rev-parse -q --verify refs/tags/v10.0.1 || git tag -a v10.0.1 9451d45 -m "emergy.cloud workflow contract v10.0.1"
+git tag -a v10.1.0 origin/main -m "emergy.cloud workflow contract v10.1.0"
+git tag -fa v10 origin/main -m "emergy.cloud workflow contract v10"
+git push origin v10.0.1 v10.1.0 && git push -f origin v10
 ```
 
 The Forgejo push mirror (sync on commit) forwards the tags to
@@ -219,7 +263,8 @@ d372cff self-calling `build.yml` in `tests/fixtures/`, must fail),
 guard condition), `tests/install.test.sh` (both modes, actionlinted),
 `tests/static-version.test.sh` (deploy.yml's copy of a static site's `/version`,
 against a fake `aws`), `tests/deploy-log.test.sh` (deploy.yml prints the
-published version of a Lambda and never its environment variables) and
+published version of a Lambda and never its environment variables),
+`tests/worker-envs.test.sh` (which deploys update the worker) and
 `tests/forgejo-status.test.sh` (build.yml's commit status, with and without the
 token).
 Locally:
@@ -229,7 +274,7 @@ actionlint -shellcheck= && actionlint -shellcheck= stubs/*/*.yml
 shellcheck scripts/*.sh tests/*.sh
 bash scripts/contract-check.sh && bash tests/contract-check.test.sh
 bash tests/prod-path.test.sh && bash tests/install.test.sh && bash tests/static-version.test.sh
-bash tests/deploy-log.test.sh && bash tests/forgejo-status.test.sh
+bash tests/deploy-log.test.sh && bash tests/worker-envs.test.sh && bash tests/forgejo-status.test.sh
 ```
 
 ## Where this repository lives
