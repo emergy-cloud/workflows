@@ -134,6 +134,62 @@ root_before="$(snapshot "$ROOT/.github")"
 check "this repository as the target is refused (exit 1)" bash -c '! bash "$1" --mode ref --ref v10 --target "$2" > /dev/null 2>&1' _ "$INSTALL" "$ROOT"
 check "this repository's workflows are unchanged by the refusal" [ -z "$(changed "$root_before" "$ROOT/.github")" ]
 
+# ---- 6. the worker_envs line survives a bump -----------------------------------
+WORKER_LINE="      worker_envs: \${{ vars.WORKER_ENVS || 'prod' }}   # only a prod deploy updates the worker"
+new_worker_target() { # <name> [line]: a repository whose deploy.yml passes worker_envs
+  local d; d="$(new_target "$1")"
+  printf '    with:\n      sha: ${{ inputs.sha }}\n%s\n    secrets: inherit\n' "${2:-$WORKER_LINE}" > "$d/.github/workflows/deploy.yml"
+  echo "$d"
+}
+kept_once() { # <dir>: the line, unchanged, once, inside with:
+  [ "$(grep -c 'worker_envs:' "$1/.github/workflows/deploy.yml")" = 1 ] \
+    && [ "$(grep -A1 -xF '      sha: ${{ inputs.sha }}' "$1/.github/workflows/deploy.yml" | tail -n 1)" = "$WORKER_LINE" ]
+}
+d="$(new_worker_target worker-ref)"
+check "ref mode keeps the worker_envs line" run_to "$TMP/worker-ref.out" --mode ref --ref "$HEAD_SHA" --target "$d"
+check "ref mode: once, inside with:" kept_once "$d"
+check "ref mode says so" contains "$TMP/worker-ref.out" "worker envs: kept from the target's current deploy.yml"
+check "a second bump still keeps it" run_to "$TMP/worker-ref2.out" --mode ref --ref "$HEAD_SHA" --target "$d"
+check "and still once" kept_once "$d"
+if [ -n "$ACTIONLINT" ]; then check "ref mode output with worker_envs passes actionlint" lint "$d"; fi
+d="$(new_worker_target worker-vendor)"
+check "vendor mode keeps the worker_envs line" run_to "$TMP/worker-vendor.out" --mode vendor --ref HEAD --target "$d"
+check "vendor mode: once, inside with:" kept_once "$d"
+if [ -n "$ACTIONLINT" ]; then check "vendor mode output with worker_envs passes actionlint" lint "$d"; fi
+d="$TMP/ref-major"
+check "a target without the line gets none" not_contains "$d/.github/workflows/deploy.yml" "worker_envs"
+
+# A repository of its own with an older logic (no worker_envs input) tagged v10:
+# CI clones this one shallow, so its old commits and tags are not there.
+OLD="$TMP/scratch-workflows"
+mkdir -p "$OLD"
+cp -r "$ROOT/scripts" "$ROOT/stubs" "$ROOT/.github" "$OLD/"
+commit_all() { git -C "$OLD" add -A && git -C "$OLD" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm "$1"; }
+git init -q "$OLD"
+sed '/^      worker_envs:$/,/^        default: ""$/d' "$ROOT/.github/workflows/deploy.yml" > "$OLD/.github/workflows/deploy.yml"
+check "the scratch logic really lacks the input" bash -c '! grep -q "^      worker_envs:" "$1"' _ "$OLD/.github/workflows/deploy.yml"
+commit_all old
+git -C "$OLD" tag v10
+cp "$ROOT/.github/workflows/deploy.yml" "$OLD/.github/workflows/deploy.yml"
+commit_all new
+old_install() { bash "$OLD/scripts/install.sh" "$@" > "$TMP/old.out" 2>&1; }
+old_refused() { # <install.sh args...>: exit 1, the reason named, the target untouched
+  local got=0
+  old_install "$@" || got=$?
+  [ "$got" = 1 ] && grep -qF "has no such input" "$TMP/old.out" && [ -z "$(changed "$before" "$d")" ]
+}
+d="$(new_worker_target worker-old)"
+before="$(snapshot "$d")"
+check "a ref whose logic lacks the input is refused" old_refused --mode ref --ref v10 --target "$d"
+check "also when the templates come from a newer revision" old_refused --mode ref --ref v10 --from HEAD --target "$d"
+check "and in vendor mode" old_refused --mode vendor --ref v10 --target "$d"
+check "a ref that is not in the clone goes through" old_install --mode ref --ref v10.9.9 --target "$d"
+check "with a note that it could not be checked" contains "$TMP/old.out" "v10.9.9 must be v10.1.0 or later"
+check "and the line kept" kept_once "$d"
+d="$(new_worker_target worker-block '      worker_envs: >-')"
+before="$(snapshot "$d")"
+check "a worker_envs that is not one line is refused, not dropped" refused 1 --mode ref --ref "$HEAD_SHA" --target "$d"
+
 [ -n "$ACTIONLINT" ] || echo "note: actionlint not found (set ACTIONLINT); outputs were not linted"
 echo "install.sh tests: ${passed} passed, ${failed} failed"
 (( failed == 0 ))

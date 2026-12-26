@@ -22,7 +22,7 @@ For HQ roadmap items 9 (templates) and 10 (products). One repository per commit;
 | static-doc-starlight-template | emergy-cloud-templates | ref, auto | `scripts/install.sh --mode ref --ref v10 --envs dev,prod --target /repos/static-doc-starlight-template` | pre-contract, no fallback |
 | www.boulot.ai | (Forgejo `6be709c0`) | ref, auto or pinned | `scripts/install.sh --mode ref --ref v10 --target /repos/www.boulot.ai` | inline v7, fallback `dev,prod` |
 | recapify.app | emergy-cloud-projects | ref, auto or pinned | `scripts/install.sh --mode ref --ref v10 --target /repos/recapify.app` | inline v7 + `ci.yml`, `claude.yml` |
-| www.emergy.cloud | emergy-cloud | ref, auto or pinned | `scripts/install.sh --mode ref --ref v10 --target /repos/www.emergy.cloud` | inline v7 + `ci.yml`, fallback `dev,staging,prod` |
+| www.emergy.cloud | emergy-cloud | ref, auto or pinned | `scripts/install.sh --mode ref --ref v10 --target /repos/www.emergy.cloud` | inline v7 + `ci.yml`, fallback `dev,staging,prod`; the installer keeps its `worker_envs` line (one worker, updated by prod only) |
 | app.upmatch.io | upmatch-io | **vendor** | `scripts/install.sh --mode vendor --ref v10.0.0 --target /repos/app.upmatch.io` | pre-contract |
 | app.storeai.dev | Store-AI-Group-Inc | **vendor** | `scripts/install.sh --mode vendor --ref v10.0.0 --envs <its envs> --target /repos/app.storeai.dev` | CI disabled (`.disabled-github/`) |
 | delinecor.com | delinecor | **vendor** | `scripts/install.sh --mode vendor --ref v10.0.0 --target /repos/delinecor.com` | inline v6, fallback `dev,prod` |
@@ -38,7 +38,8 @@ template's stubs name `emergy-cloud/workflows`.
    (`/repos/workflows/.github/workflows/`). Anything repository-specific (an extra step, other bucket or Lambda
    names, other variables) must be handled before the switch or the switch waits. The shared logic expects:
    website buckets `<PROJECT_ID>-<env>-website`, artifact bucket `<PROJECT_ID>-artifacts` (or `ARTIFACT_BUCKET`),
-   SSR Lambda `<PROJECT_ID>_<env>_website_ssr`, worker `<PROJECT_ID>-worker`, CloudFront distributions tagged
+   SSR Lambda `<PROJECT_ID>_<env>_website_ssr`, worker `<PROJECT_ID>-worker` (every deploy updates it: one worker
+   for several environments needs the `worker_envs` setting, README), CloudFront distributions tagged
    `env` and `projectId`, terraform in `infrastructure/` with the S3 backend (`TF_BACKEND_BUCKET`,
    `TF_STATE_KEY_PREFIX`), the site in `website/`, and package scripts (`build`, `prepare:aws`, `prepare:infra`,
    `package:worker`) that need no AWS credentials, because they run before the role is assumed. Pre-contract
